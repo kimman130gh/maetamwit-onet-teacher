@@ -12,7 +12,17 @@ import {
   Smartphone,
   Unlock,
 } from 'lucide-react';
-import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import {
+  browserLocalStorage,
+  isSupabaseConfigured,
+  supabase,
+  teacherAuthStorage,
+} from '../lib/supabase';
+import {
+  clearSavedTeacherEmail,
+  loadSavedTeacherEmail,
+  saveTeacherEmail,
+} from '../lib/authStorage';
 import { usePwaStatus } from '../lib/pwa';
 import {
   buildClassScoreReport,
@@ -74,7 +84,10 @@ export default function TeacherDashboard() {
   const [teacherEmail, setTeacherEmail] = useState('');
   const [isTeacherAdmin, setIsTeacherAdmin] = useState(false);
 
-  const [loginEmail, setLoginEmail] = useState('');
+  const [rememberMe, setRememberMe] = useState<boolean>(() => teacherAuthStorage.getRememberPref());
+  const [loginEmail, setLoginEmail] = useState<string>(() =>
+    teacherAuthStorage.getRememberPref() ? loadSavedTeacherEmail(browserLocalStorage) : ''
+  );
   const [loginPass, setLoginPass] = useState('');
   const [authErr, setAuthErr] = useState('');
   const [loggingIn, setLoggingIn] = useState(false);
@@ -230,6 +243,12 @@ export default function TeacherDashboard() {
     setAuthErr('');
     setLoggingIn(true);
     try {
+      teacherAuthStorage.setRememberPref(rememberMe);
+      if (rememberMe) {
+        saveTeacherEmail(browserLocalStorage, loginEmail);
+      } else {
+        clearSavedTeacherEmail(browserLocalStorage);
+      }
       const { error } = await supabase.auth.signInWithPassword({
         email: loginEmail.trim(),
         password: loginPass,
@@ -588,6 +607,18 @@ export default function TeacherDashboard() {
           )}
           {isTeacherAdmin && (
             <>
+              <span
+                style={{
+                  background: 'rgba(255, 255, 255, 0.12)',
+                  color: '#e2e8f0',
+                  padding: '5px 10px',
+                  borderRadius: 999,
+                  fontSize: 12,
+                  fontWeight: 600,
+                }}
+              >
+                {rememberMe ? '📌 ค้างระบบไว้' : '⏱ เซสชั่นชั่วคราว'}
+              </span>
               <button className="btn btn-danger" onClick={() => void bulkApproval('ALL_LOCK', false)}>
                 <Lock size={15} /> ปิดสอบทุกชุด
               </button>
@@ -679,6 +710,32 @@ WHERE email = '${teacherEmail}';`}
                   placeholder="••••••••"
                 />
               </div>
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: 8,
+                  padding: '10px 12px',
+                  background: '#f8fafc',
+                  border: '1px solid var(--border)',
+                  borderRadius: 8,
+                  cursor: 'pointer',
+                  fontSize: 13.5,
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  style={{ marginTop: 3 }}
+                />
+                <span>
+                  <strong>จดจำการเข้าสู่ระบบและค้างระบบไว้</strong>
+                  <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
+                    เมื่อเปิดแอปครั้งถัดไปไม่ต้องกรอกรหัสผ่านใหม่ (หากไม่ติ๊ก ระบบจะออกเมื่อปิดแอป)
+                  </div>
+                </span>
+              </label>
               {authErr && <div style={{ color: 'var(--red)', fontSize: 13 }}>{authErr}</div>}
               <button className="btn btn-primary" type="submit" disabled={loggingIn} style={{ padding: 11 }}>
                 {loggingIn ? 'กำลังตรวจสอบ...' : '🔓 เข้าสู่ระบบบริหารจัดการ'}
