@@ -4,6 +4,7 @@ import type {
   StudentGender,
   StudentRosterRow,
 } from '../types.ts';
+import { isStandardGrade } from './examSubjects.ts';
 
 const MALE_PREFIXES = ['เด็กชาย', 'ด.ช.', 'นาย'];
 const FEMALE_PREFIXES = ['เด็กหญิง', 'ด.ญ.', 'นางสาว', 'น.ส.', 'นาง'];
@@ -145,23 +146,32 @@ export function dedupeBestScores(scores: ScoreRow[]): ScoreRow[] {
   return collapsed;
 }
 
+export function matchesRoomOrGradeFilter(room: string, filter: string): boolean {
+  if (!filter || filter === 'ALL') return true;
+  if (isStandardGrade(filter)) return extractGradeFromText(room) === filter;
+  return room === filter;
+}
+
 export function getRoomsForGrade(
   grade: string,
   roster: StudentRosterRow[],
   scores: ScoreRow[]
 ): string[] {
   const rooms = new Set<string>();
+  const standardGrade = isStandardGrade(grade);
   for (const st of roster) {
     if ((st.status || 'ACTIVE').toUpperCase() !== 'ACTIVE') continue;
-    if (extractGradeFromText(st.grade_level || st.classroom_id) !== grade) continue;
+    const studentGrade = extractGradeFromText(st.grade_level || st.classroom_id);
+    if (standardGrade && studentGrade !== grade) continue;
+    if (!standardGrade && studentGrade) rooms.add(studentGrade);
     const room = extractRoomFromStudent(st);
     if (room) rooms.add(room);
   }
   if (rooms.size === 0) {
     for (const sc of scores) {
-      if (extractGradeFromText(sc.student_room || sc.grade) === grade && sc.student_room) {
-        rooms.add(sc.student_room.trim());
-      }
+      const scGrade = extractGradeFromText(sc.student_room || sc.grade);
+      if (standardGrade && scGrade !== grade) continue;
+      if (sc.student_room) rooms.add(sc.student_room.trim());
     }
   }
   return Array.from(rooms).sort((a, b) => a.localeCompare(b, 'th', { numeric: true }));
@@ -208,13 +218,19 @@ export function buildClassScoreReport(opts: BuildClassReportOptions): ClassRepor
 
   const matchedCodes = new Set<string>();
   const rows: ClassReportRow[] = [];
+  const standardGrade = isStandardGrade(grade);
 
   for (const st of roster) {
     if ((st.status || 'ACTIVE').toUpperCase() !== 'ACTIVE') continue;
-    if (extractGradeFromText(st.grade_level || st.classroom_id) !== grade) continue;
-
     const room = extractRoomFromStudent(st);
-    if (roomFilter !== 'ALL' && room !== roomFilter) continue;
+
+    if (standardGrade) {
+      if (extractGradeFromText(st.grade_level || st.classroom_id) !== grade) continue;
+      if (!matchesRoomOrGradeFilter(room, roomFilter)) continue;
+    } else {
+      // For standalone subject exams (e.g. วิชา MS Word), show roster students only when a specific class/room is filtered
+      if (roomFilter === 'ALL' || !matchesRoomOrGradeFilter(room, roomFilter)) continue;
+    }
 
     const code = st.student_id.trim();
     const sc = scoreByCode.get(code);
@@ -250,7 +266,7 @@ export function buildClassScoreReport(opts: BuildClassReportOptions): ClassRepor
 
     const rosterEntry = code ? rosterByCode.get(code) : undefined;
     const room = rosterEntry ? extractRoomFromStudent(rosterEntry) : (sc.student_room || '').trim();
-    if (roomFilter !== 'ALL' && room !== roomFilter) continue;
+    if (!matchesRoomOrGradeFilter(room, roomFilter)) continue;
 
     const titlePrefix = (rosterEntry?.title_prefix || '').trim();
     const fullName = rosterEntry
@@ -269,7 +285,7 @@ export function buildClassScoreReport(opts: BuildClassReportOptions): ClassRepor
       enteredRoom: sc.student_room,
       seatNumber: rosterEntry?.seat_number ?? null,
       inRoster: Boolean(rosterEntry),
-      crossGrade: Boolean(rosterEntry),
+      crossGrade: standardGrade && Boolean(rosterEntry),
       status: 'submitted',
       score: sc.score,
       maxScore: sc.max_score,
@@ -304,24 +320,27 @@ export function buildGainScoreRows(opts: BuildGainScoreOptions): GainReportRow[]
   const deduped = dedupeBestScores(scores);
   const map = new Map<string, GainReportRow>();
 
+  const prefixToGrade: Record<string, string> = {
+    M1: 'ม.1',
+    M2: 'ม.2',
+    M3: 'ม.3',
+    WORD: 'วิชา MS Word',
+    EXCEL: 'วิชา MS Excel',
+    PPT: 'วิชา MS PowerPoint',
+  };
+
   for (const s of deduped) {
-    const m = s.exam_id.match(/^(?:(M[1-3])_)?P(\d{2})_(PRE|POST)$/);
+    const m = s.exam_id.match(/^(?:(M[1-3]|WORD|EXCEL|PPT)_)?P(\d{2})_(PRE|POST)$/);
     if (!m) continue;
 
-    const examGrade = m[1]
-      ? m[1] === 'M1'
-        ? 'ม.1'
-        : m[1] === 'M2'
-        ? 'ม.2'
-        : 'ม.3'
-      : s.grade || 'ม.2';
+    const examGrade = m[1] ? prefixToGrade[m[1]] || s.grade || 'ม.2' : s.grade || 'ม.2';
 
     const code = (s.student_code || '').trim();
     const rosterEntry = code ? rosterByCode.get(code) : undefined;
     const room = rosterEntry ? extractRoomFromStudent(rosterEntry) : (s.student_room || '').trim();
 
     if (gradeFilter !== 'ALL' && examGrade !== gradeFilter) continue;
-    if (roomFilter !== 'ALL' && room !== roomFilter) continue;
+    if (!matchesRoomOrGradeFilter(room, roomFilter)) continue;
 
     const planNo = parseInt(m[2], 10);
     const key = `${examGrade}|${code || s.student_name}|${planNo}`;

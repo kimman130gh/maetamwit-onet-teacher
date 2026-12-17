@@ -25,6 +25,13 @@ import {
 } from '../lib/authStorage';
 import { usePwaStatus } from '../lib/pwa';
 import {
+  examMatchesSubject,
+  getExamSubjects,
+  getGradeGroupOptions,
+  getSubjectOptions,
+  isStandardGrade,
+} from '../lib/examSubjects';
+import {
   buildClassScoreReport,
   buildGainScoreRows,
   buildReportCsvFilename,
@@ -93,7 +100,8 @@ export default function TeacherDashboard() {
   const [loggingIn, setLoggingIn] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'approvals' | 'scores' | 'bank'>('approvals');
-  const [gradeFilter, setGradeFilter] = useState('ม.2');
+  const [gradeFilter, setGradeFilter] = useState('ALL');
+  const [subjectFilter, setSubjectFilter] = useState('ALL');
   const [catFilter, setCatFilter] = useState('ALL');
   const [exams, setExams] = useState<ExamCatalogRow[]>([]);
   const [examDrafts, setExamDrafts] = useState<Record<string, ExamDraft>>({});
@@ -281,6 +289,27 @@ export default function TeacherDashboard() {
     setBusyId('');
   };
 
+  const applyBulkApprovalTargets = async (
+    targets: ExamCatalogRow[],
+    label: string,
+    nextState: boolean
+  ) => {
+    const ids = targets.map((t) => t.id);
+    if (ids.length === 0) {
+      alert('ไม่พบข้อสอบในกลุ่มที่ระบุ');
+      return;
+    }
+    if (!window.confirm(`ยืนยัน ${label} (${ids.length} ชุด)?`)) return;
+
+    const { error } = await supabase
+      .from('exams')
+      .update({ approved: nextState, updated_at: new Date().toISOString() })
+      .in('id', ids);
+    if (error) alert('ดำเนินการไม่สำเร็จ: ' + error.message);
+    else alert(`ดำเนินการ ${label} เรียบร้อยแล้ว (${ids.length} ชุด)`);
+    await loadAllAdminData();
+  };
+
   const bulkApproval = async (
     scope: 'ALL_LOCK' | 'M1_PRE' | 'M1_POST' | 'M2_PRE' | 'M2_POST' | 'M3_PRE' | 'M3_POST',
     nextState: boolean
@@ -295,7 +324,6 @@ export default function TeacherDashboard() {
       M3_POST: `${nextState ? 'เปิด' : 'ปิด'}อนุมัติ Post-test ม.3 ทั้ง 10 แผน`,
     };
     const label = labelMap[scope];
-    if (!window.confirm(`ยืนยัน ${label}?`)) return;
 
     let targets = exams;
     if (scope === 'M1_PRE') targets = exams.filter((e) => e.id.startsWith('M1_P') && e.id.endsWith('_PRE'));
@@ -305,19 +333,31 @@ export default function TeacherDashboard() {
     else if (scope === 'M3_PRE') targets = exams.filter((e) => e.id.startsWith('M3_P') && e.id.endsWith('_PRE'));
     else if (scope === 'M3_POST') targets = exams.filter((e) => e.id.startsWith('M3_P') && e.id.endsWith('_POST'));
 
-    const ids = targets.map((t) => t.id);
-    if (ids.length === 0) {
-      alert('ไม่พบข้อสอบในกลุ่มที่ระบุ');
-      return;
-    }
+    await applyBulkApprovalTargets(targets, label, nextState);
+  };
 
-    const { error } = await supabase
-      .from('exams')
-      .update({ approved: nextState, updated_at: new Date().toISOString() })
-      .in('id', ids);
-    if (error) alert('ดำเนินการไม่สำเร็จ: ' + error.message);
-    else alert(`ดำเนินการ ${label} เรียบร้อยแล้ว (${ids.length} ชุด)`);
-    await loadAllAdminData();
+  const bulkApprovalFiltered = async (
+    mode: 'ALL' | 'PRE' | 'POST',
+    nextState: boolean
+  ) => {
+    let targets = filteredExams;
+    if (mode === 'PRE') {
+      targets = filteredExams.filter((e) => e.category.includes('Pre-test') || e.id.endsWith('_PRE'));
+    } else if (mode === 'POST') {
+      targets = filteredExams.filter((e) => e.category.includes('Post-test') || e.id.endsWith('_POST'));
+    }
+    const modeLabel = mode === 'PRE' ? 'Pre-test' : mode === 'POST' ? 'Post-test' : 'ทุกชุด';
+    const scopeLabel = [
+      gradeFilter === 'ALL' ? 'ทุกชั้น/วิชา' : gradeFilter,
+      subjectFilter === 'ALL' ? '' : subjectFilter,
+    ]
+      .filter(Boolean)
+      .join(' • ');
+    await applyBulkApprovalTargets(
+      targets,
+      `${nextState ? 'เปิด' : 'ปิด'}อนุมัติ ${modeLabel} (${scopeLabel})`,
+      nextState
+    );
   };
 
   const saveExamRowSettings = async (ex: ExamCatalogRow) => {
@@ -364,13 +404,17 @@ export default function TeacherDashboard() {
     setBusyId('');
   };
 
+  const gradeGroupOptions = useMemo(() => getGradeGroupOptions(exams), [exams]);
+  const subjectOptions = useMemo(() => getSubjectOptions(exams), [exams]);
+
   const filteredExams = useMemo(() => {
     return exams.filter((e) => {
       if (gradeFilter !== 'ALL' && e.grade !== gradeFilter) return false;
+      if (!examMatchesSubject(e, subjectFilter)) return false;
       if (catFilter !== 'ALL' && !e.category.includes(catFilter)) return false;
       return true;
     });
-  }, [exams, gradeFilter, catFilter]);
+  }, [exams, gradeFilter, subjectFilter, catFilter]);
 
   const dedupedScores = useMemo(() => dedupeBestScores(scores), [scores]);
 
@@ -746,7 +790,9 @@ WHERE email = '${teacherEmail}';`}
           <>
             <div className="kpi-grid">
               <div className="card" style={{ marginBottom: 0 }}>
-                <div style={{ fontSize: 13, color: 'var(--muted)' }}>ชุดข้อสอบทั้งหมด (ม.1–ม.3)</div>
+                <div style={{ fontSize: 13, color: 'var(--muted)' }}>
+                  ชุดข้อสอบทั้งหมด ({gradeGroupOptions.length || 3} ระดับ/วิชา)
+                </div>
                 <div style={{ fontSize: 26, fontWeight: 700, color: 'var(--navy)' }}>{exams.length} ชุด</div>
               </div>
               <div className="card" style={{ marginBottom: 0 }}>
@@ -782,15 +828,25 @@ WHERE email = '${teacherEmail}';`}
 
             {activeTab === 'approvals' && (
               <div className="card">
-                <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, marginBottom: 14 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, marginBottom: 10 }}>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                    <select className="input" style={{ width: 150 }} value={gradeFilter} onChange={(e) => setGradeFilter(e.target.value)}>
-                      <option value="ม.2">เฉพาะ ม.2</option>
-                      <option value="ม.1">เฉพาะ ม.1</option>
-                      <option value="ม.3">เฉพาะ ม.3</option>
-                      <option value="ALL">ทุกชั้น ({exams.length})</option>
+                    <select className="input" style={{ width: 190 }} value={gradeFilter} onChange={(e) => setGradeFilter(e.target.value)}>
+                      <option value="ALL">ทุกชั้น / ทุกวิชา ({exams.length})</option>
+                      {gradeGroupOptions.map((g) => (
+                        <option key={g} value={g}>
+                          {isStandardGrade(g) ? `ระดับชั้น ${g}` : g}
+                        </option>
+                      ))}
                     </select>
-                    <select className="input" style={{ width: 200 }} value={catFilter} onChange={(e) => setCatFilter(e.target.value)}>
+                    <select className="input" style={{ width: 255 }} value={subjectFilter} onChange={(e) => setSubjectFilter(e.target.value)}>
+                      <option value="ALL">ทุกรายวิชา ({subjectOptions.length} วิชา)</option>
+                      {subjectOptions.map((subj) => (
+                        <option key={subj} value={subj}>
+                          {subj}
+                        </option>
+                      ))}
+                    </select>
+                    <select className="input" style={{ width: 195 }} value={catFilter} onChange={(e) => setCatFilter(e.target.value)}>
                       <option value="ALL">ทุกประเภทแบบทดสอบ</option>
                       <option value="Pre-test">ก่อนเรียน (Pre-test)</option>
                       <option value="Post-test">หลังเรียน (Post-test)</option>
@@ -799,17 +855,33 @@ WHERE email = '${teacherEmail}';`}
                       <option value="คลังตัวชี้วัด">คลังรายตัวชี้วัด</option>
                     </select>
                   </div>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    <button className="btn btn-teal" onClick={() => void bulkApproval('M1_PRE', true)}>🔓 Pre ม.1</button>
-                    <button className="btn btn-primary" onClick={() => void bulkApproval('M1_POST', true)}>🔓 Post ม.1</button>
-                    <button className="btn btn-teal" onClick={() => void bulkApproval('M2_PRE', true)}>🔓 Pre ม.2</button>
-                    <button className="btn btn-primary" onClick={() => void bulkApproval('M2_POST', true)}>🔓 Post ม.2</button>
-                    <button className="btn btn-teal" onClick={() => void bulkApproval('M3_PRE', true)}>🔓 Pre ม.3</button>
-                    <button className="btn btn-primary" onClick={() => void bulkApproval('M3_POST', true)}>🔓 Post ม.3</button>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <button className="btn btn-teal" onClick={() => void bulkApprovalFiltered('PRE', true)}>
+                      🔓 เปิด Pre (ที่กรอง)
+                    </button>
+                    <button className="btn btn-primary" onClick={() => void bulkApprovalFiltered('POST', true)}>
+                      🔓 เปิด Post (ที่กรอง)
+                    </button>
+                    <button className="btn btn-success" onClick={() => void bulkApprovalFiltered('ALL', true)}>
+                      🔓 เปิดทั้งหมด ({filteredExams.length})
+                    </button>
+                    <button className="btn btn-danger" onClick={() => void bulkApprovalFiltered('ALL', false)}>
+                      🔒 ปิดทั้งหมด ({filteredExams.length})
+                    </button>
                     <button className="btn btn-secondary" onClick={() => void loadAllAdminData()} title="รีเฟรชข้อมูล">
                       <RefreshCw size={15} />
                     </button>
                   </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 14, fontSize: 12 }}>
+                  <span style={{ color: 'var(--muted)', fontWeight: 600 }}>ปุ่มด่วน ม.1–ม.3:</span>
+                  <button className="btn btn-secondary" style={{ padding: '4px 10px', minHeight: 30, fontSize: 12 }} onClick={() => void bulkApproval('M1_PRE', true)}>เปิด Pre ม.1</button>
+                  <button className="btn btn-secondary" style={{ padding: '4px 10px', minHeight: 30, fontSize: 12 }} onClick={() => void bulkApproval('M1_POST', true)}>เปิด Post ม.1</button>
+                  <button className="btn btn-secondary" style={{ padding: '4px 10px', minHeight: 30, fontSize: 12 }} onClick={() => void bulkApproval('M2_PRE', true)}>เปิด Pre ม.2</button>
+                  <button className="btn btn-secondary" style={{ padding: '4px 10px', minHeight: 30, fontSize: 12 }} onClick={() => void bulkApproval('M2_POST', true)}>เปิด Post ม.2</button>
+                  <button className="btn btn-secondary" style={{ padding: '4px 10px', minHeight: 30, fontSize: 12 }} onClick={() => void bulkApproval('M3_PRE', true)}>เปิด Pre ม.3</button>
+                  <button className="btn btn-secondary" style={{ padding: '4px 10px', minHeight: 30, fontSize: 12 }} onClick={() => void bulkApproval('M3_POST', true)}>เปิด Post ม.3</button>
                 </div>
 
                 {/* Desktop Table */}
@@ -866,6 +938,24 @@ WHERE email = '${teacherEmail}';`}
                               </div>
                               <div style={{ fontSize: 12, color: 'var(--muted)' }}>
                                 {ex.category} | {ex.indicators}
+                              </div>
+                              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 4 }}>
+                                {getExamSubjects(ex).map((subj) => (
+                                  <span
+                                    key={subj}
+                                    style={{
+                                      background: '#eff6ff',
+                                      color: '#1e40af',
+                                      border: '1px solid #bfdbfe',
+                                      padding: '1px 7px',
+                                      borderRadius: 999,
+                                      fontSize: 11,
+                                      fontWeight: 600,
+                                    }}
+                                  >
+                                    {subj}
+                                  </span>
+                                ))}
                               </div>
                             </td>
                             <td>
@@ -970,6 +1060,24 @@ WHERE email = '${teacherEmail}';`}
                             <div style={{ fontSize: 13, fontWeight: 600, marginTop: 2 }}>{ex.title}</div>
                             <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
                               {ex.category} | {ex.indicators}
+                            </div>
+                            <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 4 }}>
+                              {getExamSubjects(ex).map((subj) => (
+                                <span
+                                  key={subj}
+                                  style={{
+                                    background: '#eff6ff',
+                                    color: '#1e40af',
+                                    border: '1px solid #bfdbfe',
+                                    padding: '1px 7px',
+                                    borderRadius: 999,
+                                    fontSize: 11,
+                                    fontWeight: 600,
+                                  }}
+                                >
+                                  {subj}
+                                </span>
+                              ))}
                             </div>
                           </div>
                           <label className="switch" style={{ flexShrink: 0 }}>
@@ -1138,7 +1246,7 @@ WHERE email = '${teacherEmail}';`}
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 10, marginBottom: 12 }}>
                     <div>
                       <label style={{ fontSize: 12, fontWeight: 700, color: 'var(--navy)', display: 'block', marginBottom: 4 }}>
-                        1. ระดับชั้น
+                        1. ระดับชั้น / รายวิชา
                       </label>
                       <select
                         className="input"
@@ -1148,9 +1256,11 @@ WHERE email = '${teacherEmail}';`}
                           setReportRoom('ALL');
                         }}
                       >
-                        <option value="ม.1">มัธยมศึกษาปีที่ 1 (ม.1)</option>
-                        <option value="ม.2">มัธยมศึกษาปีที่ 2 (ม.2)</option>
-                        <option value="ม.3">มัธยมศึกษาปีที่ 3 (ม.3)</option>
+                        {(gradeGroupOptions.length > 0 ? gradeGroupOptions : ['ม.1', 'ม.2', 'ม.3']).map((g) => (
+                          <option key={g} value={g}>
+                            {isStandardGrade(g) ? `ระดับชั้น ${g}` : g}
+                          </option>
+                        ))}
                       </select>
                     </div>
 
@@ -1175,9 +1285,15 @@ WHERE email = '${teacherEmail}';`}
                         3. ห้องเรียน
                       </label>
                       <select className="input" value={reportRoom} onChange={(e) => setReportRoom(e.target.value)}>
-                        <option value="ALL">ทุกห้อง (ทั้งระดับชั้น {reportGrade})</option>
+                        <option value="ALL">
+                          {isStandardGrade(reportGrade)
+                            ? `ทุกห้อง (ทั้งระดับชั้น ${reportGrade})`
+                            : 'ทุกห้องที่มีผู้ส่งสอบ'}
+                        </option>
                         {reportRooms.map((r) => (
-                          <option key={r} value={r}>{r}</option>
+                          <option key={r} value={r}>
+                            {isStandardGrade(r) ? `ทั้งชั้น ${r}` : r}
+                          </option>
                         ))}
                       </select>
                     </div>
@@ -1400,10 +1516,12 @@ WHERE email = '${teacherEmail}';`}
                     คลังข้อสอบพร้อมเฉลยลับ ({filteredBankRows.length}/{bankRows.length} ข้อ ใน {bankGrade})
                   </h3>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', width: '100%', maxWidth: 560 }}>
-                    <select className="input" style={{ flex: '1 1 120px' }} value={bankGrade} onChange={(e) => setBankGrade(e.target.value)}>
-                      <option value="ม.1">ชั้น ม.1</option>
-                      <option value="ม.2">ชั้น ม.2</option>
-                      <option value="ม.3">ชั้น ม.3</option>
+                    <select className="input" style={{ flex: '1 1 160px' }} value={bankGrade} onChange={(e) => setBankGrade(e.target.value)}>
+                      {(gradeGroupOptions.length > 0 ? gradeGroupOptions : ['ม.1', 'ม.2', 'ม.3']).map((g) => (
+                        <option key={g} value={g}>
+                          {isStandardGrade(g) ? `ชั้น ${g}` : g}
+                        </option>
+                      ))}
                     </select>
                     <select className="input" style={{ flex: '1 1 150px' }} value={bankIndicator} onChange={(e) => setBankIndicator(e.target.value)}>
                       <option value="ALL">ทุกตัวชี้วัด ({bankIndicators.length})</option>

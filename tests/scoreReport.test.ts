@@ -245,6 +245,72 @@ describe('buildClassScoreReport', () => {
       ['ม.2/1:03101', 'ม.2/1:03200', 'ม.2/1:99999', 'ม.2/2:03105', 'ม.2/2:03102']
     );
   });
+
+  it('handles standalone subject exams (e.g. วิชา MS Word) without marking students crossGrade', () => {
+    const wordScores: ScoreRow[] = [
+      {
+        id: 'w1',
+        exam_id: 'WORD_P01_PRE',
+        grade: 'วิชา MS Word',
+        student_code: '03105',
+        student_name: 'สมชาย',
+        student_room: 'ม.2/2',
+        score: 7,
+        max_score: 10,
+        percentage: 70,
+        time_spent_sec: 80,
+        submitted_at: '2026-12-16T02:00:00.000Z',
+      },
+      {
+        id: 'w2',
+        exam_id: 'WORD_P01_POST',
+        grade: 'วิชา MS Word',
+        student_code: '03105',
+        student_name: 'สมชาย',
+        student_room: 'ม.2/2',
+        score: 9,
+        max_score: 10,
+        percentage: 90,
+        time_spent_sec: 75,
+        submitted_at: '2026-12-16T03:00:00.000Z',
+      },
+    ];
+
+    const allRows = buildClassScoreReport({
+      grade: 'วิชา MS Word',
+      examId: 'WORD_P01_PRE',
+      roomFilter: 'ALL',
+      includeUnsubmitted: true,
+      roster: SAMPLE_ROSTER,
+      scores: wordScores,
+    });
+    assert.equal(allRows.length, 1);
+    assert.equal(allRows[0].studentCode, '03105');
+    assert.equal(allRows[0].crossGrade, false);
+    assert.equal(allRows[0].fullName, 'ด.ช.สมชาย ใจดี');
+
+    const roomRows = buildClassScoreReport({
+      grade: 'วิชา MS Word',
+      examId: 'WORD_P01_PRE',
+      roomFilter: 'ม.2/2',
+      includeUnsubmitted: true,
+      roster: SAMPLE_ROSTER,
+      scores: wordScores,
+    });
+    assert.deepEqual(
+      roomRows.map((r) => r.studentCode),
+      ['03105', '03102']
+    );
+
+    const gains = buildGainScoreRows({
+      gradeFilter: 'วิชา MS Word',
+      roomFilter: 'ALL',
+      roster: SAMPLE_ROSTER,
+      scores: wordScores,
+    });
+    assert.equal(gains.length, 1);
+    assert.equal(gains[0].gain, 2);
+  });
 });
 
 describe('buildGainScoreRows', () => {
